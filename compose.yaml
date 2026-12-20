@@ -4,7 +4,7 @@ services:
       context: .
       args:
         PRINTER_GID: "${PRINTER_GID:-7}"
-    image: web-receiptprinter-local:1.1.0
+    image: web-receiptprinter-local:1.1.1
     restart: unless-stopped
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=64m,mode=1777
@@ -23,3 +23,4 @@ services:
       PRINTER_IMAGE_COMMAND: "${PRINTER_IMAGE_COMMAND:-graphics}"
       PRINTER_PRINT_POSTER: "${PRINTER_PRINT_POSTER:-true}"
       PRINTER_REVERSE_DNS: "${PRINTER_REVERSE_DNS:-true}"
+      PRINTER_TRUSTED_PROXY_IPS: "${PRINTER_TRUSTED_PROXY_IPS:-}"

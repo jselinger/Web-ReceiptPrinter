@@ -45,6 +45,7 @@ try {
     $config['image_width'] = 64;
     $config['image_max_height'] = 512;
     $config['reverse_dns'] = false;
+    $config['trusted_proxy_ips'] = [];
     $config['print_poster'] = true;
     $config['auto_cut'] = true;
 
@@ -55,6 +56,22 @@ try {
     check(detectDevice([]) === 'Unknown', 'Unknown device');
     check(posterLabel($config, ['REMOTE_ADDR' => '192.0.2.10', 'HTTP_X_FORWARDED_FOR' => '1.1.1.1',
         'HTTP_USER_AGENT' => 'Windows']) === '192.0.2.10 - PC', 'Peer IP fallback; ignores spoofed forwarded header');
+    $proxyRequest = ['REMOTE_ADDR' => '172.17.0.1',
+        'HTTP_CF_CONNECTING_IP' => '198.51.100.23', 'HTTP_USER_AGENT' => 'Android Linux'];
+    check(receiptClientIp($config, $proxyRequest) === '172.17.0.1', 'Ignore untrusted Cloudflare header');
+    $trustedConfig = $config;
+    $trustedConfig['trusted_proxy_ips'] = ['172.17.0.1', '2001:db8::1'];
+    check(receiptClientIp($trustedConfig, $proxyRequest) === '198.51.100.23', 'Use Cloudflare visitor IP from trusted peer');
+    check(posterLabel($trustedConfig, $proxyRequest) === '198.51.100.23 - Android', 'Use visitor IP for receipt attribution');
+    check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '172.17.0.1',
+        'HTTP_CF_CONNECTING_IP' => '198.51.100.23, 192.0.2.9']) === '172.17.0.1', 'Reject multiple IP values');
+    check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '172.17.0.1',
+        'HTTP_CF_CONNECTING_IP' => 'not an address']) === '172.17.0.1', 'Reject invalid header IP');
+    check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '172.17.0.1']) === '172.17.0.1', 'Missing header falls back to peer');
+    check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '2001:0db8:0:0:0:0:0:1',
+        'HTTP_CF_CONNECTING_IP' => '2001:db8::2']) === '2001:db8::2', 'Trusted and visitor IPv6 support');
+    check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '192.0.2.99',
+        'HTTP_CF_CONNECTING_IP' => '198.51.100.23']) === '192.0.2.99', 'Unlisted peer cannot override its IP');
     check(cleanReceiptMessage("hello\r\n\x1bworld", $config) === "hello\nworld", 'Remove ESC/POS control bytes');
     check(cleanReceiptMessage('', $config) === '', 'Empty message permitted for image-only printing');
     rejects(fn() => cleanReceiptMessage(str_repeat('a', 501), $config), 'Text length limit');

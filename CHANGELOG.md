@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 — Cloudflare sender attribution
+
+- Optional exact trusted-proxy allowlist for CF-Connecting-IP.
+- Reverse DNS uses a validated original visitor IP when supplied by a configured trusted proxy.
+- Safe fallback to direct peer IP; ignore arbitrary X-Forwarded-For.
+- Added trusted/untrusted, IPv4/IPv6, invalid and missing header tests.
+- Image printing is unchanged.
+
 ## 1.1.0 — Stage 2
 
 - Print text, JPEG/PNG images, or both.

@@ -39,18 +39,53 @@ function detectDevice(?array $server = null): string
     };
 }
 
+/**
+ * Return the direct peer IP unless that peer is an explicitly trusted proxy
+ * and Cloudflare supplied a valid, single CF-Connecting-IP address.
+ * Never trust X-Forwarded-For or arbitrary direct-client headers.
+ */
+function receiptClientIp(array $config, ?array $server = null): string
+{
+    $server ??= $_SERVER;
+    $peer = $server['REMOTE_ADDR'] ?? '';
+    if (!is_string($peer) || !filter_var($peer, FILTER_VALIDATE_IP)) {
+        return '';
+    }
+
+    $trusted = false;
+    $peerBytes = inet_pton($peer);
+    foreach ($config['trusted_proxy_ips'] ?? [] as $proxy) {
+        if (is_string($proxy) && filter_var($proxy, FILTER_VALIDATE_IP)
+            && inet_pton($proxy) === $peerBytes) {
+            $trusted = true;
+            break;
+        }
+    }
+
+    if ($trusted) {
+        $client = $server['HTTP_CF_CONNECTING_IP'] ?? '';
+        if (is_string($client)) {
+            $client = trim($client);
+            if (filter_var($client, FILTER_VALIDATE_IP)) {
+                return $client;
+            }
+        }
+    }
+
+    return $peer;
+}
+
 function posterLabel(array $config, ?array $server = null): string
 {
     $server ??= $_SERVER;
-    // Do not trust arbitrary X-Forwarded-For headers from the browser.
-    $ip = $server['REMOTE_ADDR'] ?? '';
+    $ip = receiptClientIp($config, $server);
     $host = 'Unknown';
     if (is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP)) {
         $host = $ip;
         if ($config['reverse_dns']) {
             $resolved = @gethostbyaddr($ip);
             // PTR records can be controlled externally; print ASCII DNS names
-            // only. If absent or unusual, simply retain the peer IP address.
+            // only. If absent or unusual, simply retain the selected IP address.
             if (is_string($resolved) && $resolved !== $ip
                 && strlen($resolved) <= 253
                 && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/D', $resolved)) {

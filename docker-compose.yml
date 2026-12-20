@@ -23,3 +23,5 @@ services:
       PRINTER_IMAGE_COMMAND: "graphics"
       PRINTER_PRINT_POSTER: "true"
       PRINTER_REVERSE_DNS: "true"
+      # Set only for controlled proxy connections; see README.
+      PRINTER_TRUSTED_PROXY_IPS: ""

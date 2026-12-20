@@ -1,15 +1,17 @@
 # Web-ReceiptPrinter
 
-Stage 2 · v1.1.0
+Stage 2 · v1.1.1
 
 A standalone PHP form for sending plain text, JPEG/PNG images, or both to an ESC/POS receipt printer. Reuses the independent mike42/escpos-php library. No Laravel, database, permanent image storage or JavaScript build system.
 
 - Project: https://github.com/jselinger/Web-ReceiptPrinter
 - Docker image: https://hub.docker.com/r/jselinger/web-receiptprinter
 
-## Upgrade from Stage 1
+## Upgrade from Stage 1 or 2
 
 Copy the contents of this upgrade folder into the **root** of your existing GitHub checkout, preserving the repository's existing LICENSE and .github/workflows directory. These are intentionally not overwritten by the update package. Commit the changes and push to main. Your existing multi-architecture GitHub Actions workflow should build and publish both linux/amd64 and linux/arm64 to Docker Hub.
+
+The v1.1.1 proxy patch contains changed files only. Apply it on top of the full v1.1.0 Stage 2 source; keep the existing Dockerfile, image processing code, PHP configuration, and public assets.
 
 The Dockerfile installs GD (including JPEG/PNG support) and EXIF, and runs PHP lint plus hardware-free smoke tests as part of each build. The version is defined in config.php. Wait for the workflow to succeed before pulling the new image.
 
@@ -43,7 +45,8 @@ The environment takes precedence over config.php. In the Portainer stack, change
 | PRINTER_IMAGE_MODE | dither | Default: dither or threshold |
 | PRINTER_IMAGE_COMMAND | graphics | graphics, bitImage, or bitImageColumnFormat |
 | PRINTER_PRINT_POSTER | true | Print a sender footer |
-| PRINTER_REVERSE_DNS | true | Resolve the request peer's IP address to a PTR hostname; IP fallback |
+| PRINTER_REVERSE_DNS | true | Resolve the selected client IP to a PTR hostname; IP fallback |
+| PRINTER_TRUSTED_PROXY_IPS | empty | Exact comma-separated trusted proxy IPs allowed to supply CF-Connecting-IP |
 | PRINTER_GID | 7 | Local Docker build argument: host printer group ID |
 | BIND_ADDRESS | 0.0.0.0 | Local Compose build bind address |
 | WEB_PORT | 8080 | Local Compose build host port |
@@ -72,7 +75,17 @@ If there is no valid reverse-DNS record:
 
     From: 192.168.1.42 - Android
 
-The server uses REMOTE_ADDR, not an untrusted X-Forwarded-For header. Docker networking or a reverse proxy can make REMOTE_ADDR the proxy/bridge address instead of the original browser IP. For reliable PTR results, the Docker runtime must use a DNS resolver that can resolve your LAN reverse zone. DNS may take a few seconds to time out. Set PRINTER_REVERSE_DNS=false to print just the IP, or PRINTER_PRINT_POSTER=false to disable the footer. The printed hostname is not identity verification. Device type is best-effort based on Client Hints and User-Agent; these headers are spoofable, and some iPads in desktop mode look like Macs.
+By default the server uses REMOTE_ADDR, not untrusted forwarded headers. Docker networking or a reverse proxy can make REMOTE_ADDR the proxy/bridge address instead of the original browser IP.
+
+For Cloudflare Tunnel or a controlled Cloudflare reverse proxy, v1.1.1 can select the original visitor's IP from CF-Connecting-IP. Set PRINTER_TRUSTED_PROXY_IPS to the exact IP that the application sees for a **verified, controlled ingress proxy**. For example, if your verified local tunnel traffic arrives from 172.17.0.1:
+
+    PRINTER_TRUSTED_PROXY_IPS=172.17.0.1
+
+Only use that example if the address is exclusive to trusted proxy ingress, or your origin is otherwise isolated from untrusted direct requests; a Docker gateway may also represent ordinary LAN callers. If direct callers can reach the same port and appear from that same address, they could forge CF-Connecting-IP. Prefer a dedicated Docker network and a distinct, controlled proxy address, or firewall restrictions. For direct Cloudflare HTTPS origins, authenticate the Cloudflare-to-origin connection as recommended by Cloudflare. Do not blindly trust every Docker subnet or any incoming header. If the header is missing, invalid, or the peer is not allowlisted, the app falls back to REMOTE_ADDR. X-Forwarded-For is always ignored. IPv4 and IPv6 are supported. This is informational attribution, not an authentication or access-control mechanism.
+
+Reverse DNS of an internet IP usually produces an ISP/network hostname (or no PTR record), not the person's local device hostname. For troubleshooting, temporarily set PRINTER_REVERSE_DNS=false to see the selected IP on the receipt.
+
+Cloudflare references: https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/ and https://developers.cloudflare.com/fundamentals/reference/http-headers/. For reliable PTR results, the Docker runtime must use a DNS resolver that can resolve your LAN reverse zone. DNS may take a few seconds to time out. Set PRINTER_REVERSE_DNS=false to print just the IP, or PRINTER_PRINT_POSTER=false to disable the footer. The printed hostname is not identity verification. Device type is best-effort based on Client Hints and User-Agent; these headers are spoofable, and some iPads in desktop mode look like Macs.
 
 The page discloses sender printing. No message database or image archive exists. The original upload is cleaned up after preview or print, and private PNG bands are deleted in a finally block, including normal error paths. Both Compose deployment methods mount /tmp as temporary RAM-backed storage. A process that is abruptly killed may bypass cleanup; the tmpfs disappears when the container stops. PHP may store the CSRF token and brief print status in its session; no image bytes are retained there.
 
