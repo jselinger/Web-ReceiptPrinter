@@ -1,8 +1,25 @@
+# Deploy the published multi-architecture image directly from Portainer.
+# For Ethernet instead, remove the devices section and set PRINTER_CONNECTION=network.
 services:
   web-receiptprinter:
     image: jselinger/web-receiptprinter:latest
     restart: unless-stopped
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
     ports:
-      - "8080:80"
+      - "0.0.0.0:8080:80"
     devices:
-      - "/dev/usb/lp0:/dev/usb/lp0"
+      - "/dev/usb/lp0:/dev/usb/lp0:rwm"
+    environment:
+      PRINTER_CONNECTION: "usb"
+      PRINTER_DEVICE: "/dev/usb/lp0"
+      PRINTER_HOST: "192.168.1.100"
+      PRINTER_PORT: "9100"
+      PRINTER_CUT: "true"
+      PRINTER_IMAGE_WIDTH: "576"
+      PRINTER_IMAGE_MAX_HEIGHT: "2000"
+      PRINTER_IMAGE_MAX_MB: "5"
+      PRINTER_IMAGE_MODE: "dither"
+      PRINTER_IMAGE_COMMAND: "graphics"
+      PRINTER_PRINT_POSTER: "true"
+      PRINTER_REVERSE_DNS: "true"

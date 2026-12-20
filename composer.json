@@ -1,10 +1,13 @@
 {
     "name": "local/receipt-stage1",
-    "description": "A minimal local receipt printing form",
+    "description": "Web-ReceiptPrinter: text and image receipt printing",
     "type": "project",
     "require": {
         "php": "^8.2",
         "ext-intl": "*",
+        "ext-gd": "*",
+        "ext-exif": "*",
+        "ext-fileinfo": "*",
         "mike42/escpos-php": "^4.0"
     }
 }

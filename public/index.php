@@ -1,99 +1,26 @@
 <?php
 declare(strict_types=1);
 
-use Mike42\Escpos\Printer;
-use Mike42\Escpos\PrintConnectors\FilePrintConnector;
-use Mike42\Escpos\PrintConnectors\NetworkPrintConnector;
-
-$config = require dirname(__DIR__) . '/config.php';
+$root = dirname(__DIR__);
+$config = require $root . '/config.php';
+require_once $root . '/lib/image.php';
+require_once $root . '/lib/receipt.php';
 
 session_start([
     'cookie_httponly' => true,
     'cookie_samesite' => 'Strict',
+    'cookie_secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
     'use_strict_mode' => true,
 ]);
 
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
 
 function escape(string $value): string
 {
     return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-}
-
-function printMessage(string $message, array $config): void
-{
-    $autoload = dirname(__DIR__) . '/vendor/autoload.php';
-
-    if (!is_file($autoload)) {
-        throw new RuntimeException(
-            'Printer library is missing. Run composer install in the project folder.'
-        );
-    }
-
-    require_once $autoload;
-
-    // Prevent separate web requests from writing to the same printer together.
-    $lock = fopen(sys_get_temp_dir() . '/receipt-stage1.lock', 'c');
-
-    if ($lock === false) {
-        throw new RuntimeException('Could not open the print lock file.');
-    }
-
-    try {
-        if (!flock($lock, LOCK_EX | LOCK_NB)) {
-            throw new RuntimeException('The printer is busy. Please try again shortly.');
-        }
-
-        switch ($config['connection']) {
-            case 'usb':
-                if (!file_exists($config['device'])) {
-                    throw new RuntimeException(
-                        'Printer device not found: ' . $config['device']
-                    );
-                }
-
-                if (!is_writable($config['device'])) {
-                    throw new RuntimeException(
-                        'PHP does not have write access to: ' . $config['device']
-                    );
-                }
-
-                $connector = new FilePrintConnector($config['device']);
-                break;
-
-            case 'network':
-                if ($config['port'] < 1 || $config['port'] > 65535) {
-                    throw new RuntimeException('Invalid printer TCP port.');
-                }
-
-                $connector = new NetworkPrintConnector(
-                    $config['host'],
-                    $config['port']
-                );
-                break;
-
-            default:
-                throw new RuntimeException('Invalid printer connection in config.php.');
-        }
-
-        $printer = new Printer($connector);
-
-        try {
-            $printer->text($message . "\n");
-
-            if ($config['auto_cut']) {
-                $printer->cut();
-            } else {
-                $printer->feed(3);
-            }
-        } finally {
-            $printer->close();
-        }
-    } finally {
-        flock($lock, LOCK_UN);
-        fclose($lock);
-    }
 }
 
 if (!isset($_SESSION['csrf_token'])) {
@@ -101,109 +28,183 @@ if (!isset($_SESSION['csrf_token'])) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $token = $_POST['csrf_token'] ?? '';
-
-    if (!is_string($token) || !hash_equals($_SESSION['csrf_token'], $token)) {
-        http_response_code(400);
-        exit('Invalid or expired form. Please return to the form and try again.');
+    if ($_POST === [] && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        http_response_code(413);
+        header('Content-Type: text/plain; charset=UTF-8');
+        exit('Upload is too large or invalid. Use a JPEG or PNG within the configured size limit.');
     }
 
-    // A submitted form token cannot be used a second time.
+    $token = $_POST['csrf_token'] ?? '';
+    if (!is_string($token) || !hash_equals($_SESSION['csrf_token'], $token)) {
+        http_response_code(400);
+        header('Content-Type: text/plain; charset=UTF-8');
+        exit('Invalid or expired form. Reload the page and try again.');
+    }
+
+    $action = $_POST['action'] ?? 'print';
+    $upload = $_FILES['image'] ?? null;
+
+    if ($action === 'preview') {
+        // Preview never opens the printer or consumes the print token.
+        session_write_close();
+        try {
+            $path = uploadedImagePath($upload, $config);
+            if ($path === null) {
+                throw new ReceiptInputException('Choose a JPEG or PNG image first.');
+            }
+            $mode = imageMode($_POST['image_mode'] ?? null, $config);
+            $processed = processReceiptImage($path, $mode, $config);
+            header('Content-Type: image/png');
+            imagepng($processed);
+            unset($processed);
+        } catch (ReceiptInputException $e) {
+            http_response_code(422);
+            header('Content-Type: text/plain; charset=UTF-8');
+            echo $e->getMessage();
+        } catch (Throwable $e) {
+            error_log('Web-ReceiptPrinter preview error: ' . $e->getMessage());
+            http_response_code(500);
+            header('Content-Type: text/plain; charset=UTF-8');
+            echo 'Preview failed: ' . $e->getMessage();
+        } finally {
+            cleanupUpload($upload);
+        }
+        exit;
+    }
+
+    if ($action !== 'print') {
+        http_response_code(400);
+        exit('Invalid action.');
+    }
+
+    // Consume the token before any print operation. Normal refresh is GET-only.
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-
-    $raw = $_POST['message'] ?? '';
-    $message = '';
     $success = false;
-
+    $message = '';
+    $mode = imageMode(null, $config);
+    $hadImage = is_array($upload) && ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE;
     try {
-        if (!is_string($raw) || strlen($raw) > 2000 || !preg_match('//u', $raw)) {
-            throw new RuntimeException('Please enter a valid message of up to 500 characters.');
+        $message = cleanReceiptMessage($_POST['message'] ?? '', $config);
+        $mode = imageMode($_POST['image_mode'] ?? null, $config);
+        $path = uploadedImagePath($upload, $config);
+
+        if ($message === '' && $path === null) {
+            throw new ReceiptInputException('Enter a message, choose an image, or both.');
         }
+        $processed = $path === null ? null : processReceiptImage($path, $mode, $config);
 
-        // Accept plain text only. Normalize newlines and strip ESC/POS control bytes.
-        $message = str_replace(["\r\n", "\r"], "\n", $raw);
-        $message = trim((string) preg_replace('/[\x00-\x09\x0B-\x1F\x7F-\x9F]/u', '', $message));
-        $length = preg_match_all('/./us', $message);
-
-        if ($message === '' || $length === false || $length > $config['max_chars']) {
-            throw new RuntimeException('Enter a message of 1–500 characters.');
-        }
-
-        printMessage($message, $config);
+        printReceipt($message, $processed, $config);
+        unset($processed);
         $success = true;
-        $status = 'Message sent to the printer.';
+        $status = 'Receipt sent to printer.';
+    } catch (ReceiptInputException $e) {
+        $status = $e->getMessage();
     } catch (Throwable $e) {
-        error_log('Receipt Stage 1: ' . $e->getMessage());
-        $status = 'Print not confirmed: ' . $e->getMessage();
+        error_log('Web-ReceiptPrinter print error: ' . $e->getMessage());
+        $status = 'Print not confirmed: ' . $e->getMessage()
+            . ' Check the printer before retrying.';
+    } finally {
+        cleanupUpload($upload);
     }
 
     $_SESSION['flash'] = [
         'success' => $success,
-        'status'  => $status,
+        'status' => $status,
         'message' => $success ? '' : $message,
+        'mode' => $mode,
+        'reselect' => !$success && $hadImage,
     ];
-
-    // Redirect to GET so refreshing the result cannot repeat the print.
     header('Location: ./', true, 303);
     exit;
 }
 
 $flash = $_SESSION['flash'] ?? null;
 unset($_SESSION['flash']);
-
+$mode = $flash['mode'] ?? imageMode(null, $config);
 $target = $config['connection'] === 'usb'
-    ? $config['device']
-    : $config['host'] . ':' . $config['port'];
+    ? $config['device'] : $config['host'] . ':' . $config['port'];
 ?>
 <!doctype html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Receipt Printer Test</title>
-    <style>
-        * { box-sizing: border-box; }
-        body { margin: 0; padding: 32px 16px; background: #f3f5f7; color: #18212b; font: 16px/1.5 system-ui, sans-serif; }
-        main { max-width: 540px; margin: 32px auto; background: white; border: 1px solid #dbe1e7; border-radius: 12px; padding: 28px; }
-        h1 { margin: 0 0 5px; font-size: 1.55rem; }
-        .target { margin: 0 0 22px; font-size: .9rem; color: #526274; overflow-wrap: anywhere; }
-        label { display: block; font-weight: 600; margin-bottom: 8px; }
-        textarea { width: 100%; min-height: 150px; resize: vertical; padding: 12px; border: 1px solid #a9b5c2; border-radius: 7px; font: inherit; }
-        textarea:focus, button:focus-visible { outline: 3px solid #87baff; outline-offset: 2px; }
-        .help { margin: 4px 0 18px; text-align: right; color: #526274; font-size: .85rem; }
-        button { width: 100%; border: 0; border-radius: 7px; background: #135bc3; color: white; padding: 13px; font: 600 1rem system-ui, sans-serif; cursor: pointer; }
-        button:hover { background: #0d469b; }
-        button:disabled { opacity: .6; cursor: wait; }
-        .status { padding: 12px; border-radius: 7px; margin: 0 0 20px; overflow-wrap: anywhere; }
-        .ok { background: #e5f5ea; color: #18572d; }
-        .error { background: #ffeded; color: #8f2020; }
-    </style>
+    <title>Web-ReceiptPrinter</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
 </head>
 <body>
-    <main>
-        <h1>Receipt Printer Test</h1>
-        <p class="target">Printer: <?= escape(strtoupper($config['connection'])) ?> · <?= escape($target) ?></p>
+<main>
+    <header class="header">
+        <div>
+            <h1>Web-ReceiptPrinter</h1>
+            <p class="target"><?= escape(strtoupper($config['connection'])) ?> · <?= escape($target) ?></p>
+        </div>
+        <span class="version">v<?= escape($config['version']) ?></span>
+    </header>
 
-        <?php if ($flash !== null): ?>
-            <div role="status" class="status <?= $flash['success'] ? 'ok' : 'error' ?>">
-                <?= escape($flash['status']) ?>
-            </div>
-        <?php endif; ?>
+    <?php if ($flash !== null): ?>
+        <div class="status <?= $flash['success'] ? 'ok' : 'error' ?>" role="status">
+            <?= escape($flash['status']) ?>
+            <?php if ($flash['reselect']): ?>
+                <div>Select your image again if you want to retry.</div>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
 
-        <form method="post">
-            <input type="hidden" name="csrf_token" value="<?= escape($_SESSION['csrf_token']) ?>">
-            <label for="message">Message</label>
-            <textarea id="message" name="message" maxlength="<?= (int) $config['max_chars'] ?>" required placeholder="Enter a message to print..."><?= escape($flash['message'] ?? '') ?></textarea>
-            <p class="help">Maximum <?= (int) $config['max_chars'] ?> characters</p>
-            <button type="submit">Print Receipt</button>
-        </form>
-    </main>
-    <script>
-        document.querySelector('form').addEventListener('submit', function () {
-            const button = this.querySelector('button');
-            button.disabled = true;
-            button.textContent = 'Sending to printer…';
-        });
-    </script>
+    <form id="receipt-form" method="post" enctype="multipart/form-data"
+          data-max-bytes="<?= (int) $config['image_max_mb'] * 1024 * 1024 ?>"
+          data-print-width="<?= (int) $config['image_width'] ?>">
+        <input type="hidden" name="csrf_token" value="<?= escape($_SESSION['csrf_token']) ?>">
+        <input type="hidden" name="action" value="print">
+        <div class="layout">
+            <section class="fields">
+                <label for="message">Message <span class="optional">(optional)</span></label>
+                <textarea id="message" name="message" maxlength="<?= (int) $config['max_chars'] ?>"
+                          placeholder="Enter a message to print..."><?= escape($flash['message'] ?? '') ?></textarea>
+                <div class="help count"><span id="char-count">0</span> / <?= (int) $config['max_chars'] ?></div>
+
+                <label for="image">Image <span class="optional">(optional)</span></label>
+                <div class="upload">
+                    <input type="file" id="image" name="image" accept="image/jpeg,image/png,.jpg,.jpeg,.png">
+                    <p class="help">JPEG or PNG · up to <?= (int) $config['image_max_mb'] ?> MB</p>
+                    <button type="button" class="secondary" id="remove-image" hidden>Remove image</button>
+                </div>
+
+                <label for="image-mode">Image processing</label>
+                <select name="image_mode" id="image-mode">
+                    <option value="dither" <?= $mode === 'dither' ? 'selected' : '' ?>>Dithering (photos)</option>
+                    <option value="threshold" <?= $mode === 'threshold' ? 'selected' : '' ?>>Black &amp; white (logos)</option>
+                </select>
+                <p class="help">Fit to <?= (int) $config['image_width'] ?> printer dots; preserve proportions.</p>
+                <div class="status error" id="form-error" role="alert" hidden></div>
+                <button type="submit" id="print-button" class="primary">Print Receipt</button>
+                <noscript><p class="help">JavaScript is disabled. Printing works, but live preview is unavailable.</p></noscript>
+            </section>
+
+            <section aria-labelledby="preview-title" class="preview-panel">
+                <div class="preview-head">
+                    <h2 id="preview-title">Print preview</h2>
+                    <span id="preview-dimensions" class="help"></span>
+                </div>
+                <div class="paper-wrap">
+                    <div class="paper">
+                        <div id="preview-text" class="preview-text" hidden></div>
+                        <img id="preview-image" alt="Processed monochrome image" hidden>
+                        <p id="empty-preview" class="preview-empty">Add a message or image.</p>
+                        <?php if ($config['print_poster']): ?>
+                            <div class="preview-footer">From: hostname or IP - <?= escape(detectDevice()) ?></div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <p id="preview-status" class="help" role="status" aria-live="polite">Image preview uses the same processing as printing.</p>
+                <button type="button" id="refresh-preview" class="secondary" hidden>Refresh image preview</button>
+            </section>
+        </div>
+    </form>
+    <?php if ($config['print_poster']): ?>
+        <p class="privacy">The receipt includes the sender’s <?= $config['reverse_dns'] ? 'reverse-DNS hostname (or IP address)' : 'IP address' ?> and browser-reported device type.</p>
+    <?php endif; ?>
+</main>
 </body>
 </html>
