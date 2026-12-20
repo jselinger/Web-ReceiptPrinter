@@ -6,7 +6,7 @@ use Mike42\Escpos\Printer;
 use Mike42\Escpos\PrintConnectors\FilePrintConnector;
 use Mike42\Escpos\PrintConnectors\NetworkPrintConnector;
 
-function detectDevice(?array $server = null): string
+function detectDevice(?array $server = null, array $browser = []): string
 {
     $server ??= $_SERVER;
     $ua = (string) ($server['HTTP_USER_AGENT'] ?? '');
@@ -26,17 +26,26 @@ function detectDevice(?array $server = null): string
         'linux', 'chrome os' => 'Linux',
         default => null,
     };
-    if ($detected !== null) {
-        return $detected;
-    }
-
-    return match (true) {
+    $detected ??= match (true) {
         (bool) preg_match('/Android/i', $ua) => 'Android',
         (bool) preg_match('/Windows/i', $ua) => 'PC',
         (bool) preg_match('/Macintosh|Mac OS X/i', $ua) => 'Mac',
         (bool) preg_match('/Linux|X11|CrOS/i', $ua) => 'Linux',
         default => 'Unknown',
     };
+
+    // Desktop-mode iPad Safari can advertise a Mac user agent. The browser
+    // supplies its touch capability, not a free-form device label.
+    // This is a best-effort classification, never authentication.
+    $touches = $browser['browser_max_touch_points'] ?? null;
+    $multiTouch = is_string($touches) && preg_match('/^[0-9]{1,2}$/D', $touches)
+        && (int) $touches > 1 && (int) $touches <= 32;
+    $macStyle = (bool) preg_match('/Macintosh|Mac OS X/i', $ua);
+    if ($multiTouch && $macStyle && ($detected === 'Mac' || $detected === 'iPhone')
+        && !preg_match('/Android|Windows/i', $ua)) {
+        return 'iPad';
+    }
+    return $detected;
 }
 
 /**
@@ -75,7 +84,7 @@ function receiptClientIp(array $config, ?array $server = null): string
     return $peer;
 }
 
-function posterLabel(array $config, ?array $server = null): string
+function posterLabel(array $config, ?array $server = null, array $browser = []): string
 {
     $server ??= $_SERVER;
     $ip = receiptClientIp($config, $server);
@@ -93,7 +102,28 @@ function posterLabel(array $config, ?array $server = null): string
             }
         }
     }
-    return $host . ' - ' . detectDevice($server);
+    return $host . ' - ' . detectDevice($server, $browser);
+}
+
+/**
+ * Format the server's print time in the configured timezone (DST-aware).
+ * Fall back to the default timezone if an administrator enters an invalid one.
+ */
+function receiptDateTime(array $config, ?DateTimeImmutable $now = null): string
+{
+    try {
+        $timezone = new DateTimeZone($config['timezone'] ?? 'America/New_York');
+    } catch (Exception $e) {
+        error_log('Web-ReceiptPrinter: invalid PRINTER_TIMEZONE; using America/New_York.');
+        $timezone = new DateTimeZone('America/New_York');
+    }
+    $now ??= new DateTimeImmutable('now', $timezone);
+    $local = $now->setTimezone($timezone);
+    $formatted = $local->format($config['datetime_format'] ?? 'm/d/y g:i A');
+    // Keep the footer to one printable ASCII line, even with a custom format.
+    $formatted = trim((string) preg_replace('/[^\x20-\x7E]/', ' ', $formatted));
+    return $formatted !== '' && strlen($formatted) <= 80
+        ? $formatted : $local->format('m/d/y g:i A');
 }
 
 function cleanReceiptMessage(mixed $raw, array $config): string
@@ -146,6 +176,7 @@ function removeReceiptImageFiles(string $dir): void
 function writeReceipt(Printer $printer, string $message, array $bands,
     string $poster, array $config): void
 {
+    $timestamp = ($config['print_datetime'] ?? true) ? receiptDateTime($config) : '';
     if ($message !== '') {
         $printer->setJustification(Printer::JUSTIFY_LEFT);
         $printer->text($message . "\n");
@@ -167,10 +198,15 @@ function writeReceipt(Printer $printer, string $message, array $bands,
         }
         $printer->feed(1);
     }
-    if ($config['print_poster']) {
+    if ($config['print_poster'] || $timestamp !== '') {
         $printer->setJustification(Printer::JUSTIFY_LEFT);
         $printer->feed(1);
-        $printer->text('From: ' . $poster . "\n");
+        if ($config['print_poster']) {
+            $printer->text('From: ' . $poster . "\n");
+        }
+        if ($timestamp !== '') {
+            $printer->text($timestamp . "\n");
+        }
     }
     if ($config['auto_cut']) {
         $printer->cut();
@@ -179,7 +215,7 @@ function writeReceipt(Printer $printer, string $message, array $bands,
     }
 }
 
-function printReceipt(string $message, ?GdImage $image, array $config): void
+function printReceipt(string $message, ?GdImage $image, array $config, array $browser = []): void
 {
     $autoload = dirname(__DIR__) . '/vendor/autoload.php';
     if (!is_file($autoload)) {
@@ -198,7 +234,7 @@ function printReceipt(string $message, ?GdImage $image, array $config): void
             }
             $bands = prepareReceiptBands($image, $dir);
         }
-        $poster = $config['print_poster'] ? posterLabel($config) : '';
+        $poster = $config['print_poster'] ? posterLabel($config, null, $browser) : '';
         sendReceiptToPrinter($message, $bands, $poster, $config);
     } finally {
         if ($dir !== null) {

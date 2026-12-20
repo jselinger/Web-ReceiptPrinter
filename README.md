@@ -1,6 +1,6 @@
 # Web-ReceiptPrinter
 
-Stage 2 · v1.1.1
+Stage 2 · v1.1.2
 
 A standalone PHP form for sending plain text, JPEG/PNG images, or both to an ESC/POS receipt printer. Reuses the independent mike42/escpos-php library. No Laravel, database, permanent image storage or JavaScript build system.
 
@@ -11,7 +11,7 @@ A standalone PHP form for sending plain text, JPEG/PNG images, or both to an ESC
 
 Copy the contents of this upgrade folder into the **root** of your existing GitHub checkout, preserving the repository's existing LICENSE and .github/workflows directory. These are intentionally not overwritten by the update package. Commit the changes and push to main. Your existing multi-architecture GitHub Actions workflow should build and publish both linux/amd64 and linux/arm64 to Docker Hub.
 
-The v1.1.1 proxy patch contains changed files only. Apply it on top of the full v1.1.0 Stage 2 source; keep the existing Dockerfile, image processing code, PHP configuration, and public assets.
+The v1.1.2 patch contains changed files only. Apply it over v1.1.1 (or the full v1.1.0 Stage 2 source; the patch also retains the v1.1.1 proxy changes). Keep the existing Dockerfile, lib/image.php, public/style.css, PHP configuration, and composer.json.
 
 The Dockerfile installs GD (including JPEG/PNG support) and EXIF, and runs PHP lint plus hardware-free smoke tests as part of each build. The version is defined in config.php. Wait for the workflow to succeed before pulling the new image.
 
@@ -47,6 +47,10 @@ The environment takes precedence over config.php. In the Portainer stack, change
 | PRINTER_PRINT_POSTER | true | Print a sender footer |
 | PRINTER_REVERSE_DNS | true | Resolve the selected client IP to a PTR hostname; IP fallback |
 | PRINTER_TRUSTED_PROXY_IPS | empty | Exact comma-separated trusted proxy IPs allowed to supply CF-Connecting-IP |
+| PRINTER_PRINT_DATETIME | true | Print short date/time even when the sender footer is disabled |
+| PRINTER_TIMEZONE | America/New_York | PHP timezone for the printed date/time, including daylight saving |
+| PRINTER_DATETIME_FORMAT | m/d/y g:i A | PHP date/time format, e.g. 12/20/26 5:42 PM |
+| PRINTER_DIAGNOSTIC_KEY | empty | Temporary password (at least 16 characters) for /test.php; blank disables it |
 | PRINTER_GID | 7 | Local Docker build argument: host printer group ID |
 | BIND_ADDRESS | 0.0.0.0 | Local Compose build bind address |
 | WEB_PORT | 8080 | Local Compose build host port |
@@ -58,7 +62,7 @@ Printer widths vary by model, even with the same paper width. Start with a small
 1. Type a message, select a JPEG/PNG, or do both. At least one is required.
 2. Select Dithering (photographs) or Black & white (logos/text).
 3. The browser uploads the selected image to the server for an actual processed PNG preview. Changing the file or mode refreshes the preview. Preview never contacts the printer. JavaScript is optional for printing but required for live preview.
-4. Click Print Receipt. The server validates and deterministically reprocesses the selected file, sends text then image, prints the footer and cuts (or feeds) the paper.
+4. Click Print Receipt. The server validates and deterministically reprocesses the selected file, sends text then image, prints the sender and date/time footers (when enabled), then cuts (or feeds) the paper.
 5. A success response means the ESC/POS job was sent without a reported exception; it does not confirm that paper physically came out.
 
 Images are decoded on the server, corrected for all eight EXIF orientations (JPEG and PNG eXIf), fitted within the configured width/height without stretching or upscaling, flattened to a white background, and converted to black/white. Floyd–Steinberg error diffusion simulates shades of gray. Output is split into small raster bands for printer compatibility. Some older printers may add spacing between bands; physically test the target model and adjust the image command if needed.
@@ -67,13 +71,15 @@ The preview's image uses the same processing as printing. Actual paper density, 
 
 ## Sender footer and privacy
 
-Every printed receipt includes a footer such as:
+By default every printed receipt includes a footer such as:
 
     From: desktop42.example.lan - PC
+    12/20/26 5:42 PM
 
 If there is no valid reverse-DNS record:
 
     From: 192.168.1.42 - Android
+    12/20/26 5:42 PM
 
 By default the server uses REMOTE_ADDR, not untrusted forwarded headers. Docker networking or a reverse proxy can make REMOTE_ADDR the proxy/bridge address instead of the original browser IP.
 
@@ -85,7 +91,19 @@ Only use that example if the address is exclusive to trusted proxy ingress, or y
 
 Reverse DNS of an internet IP usually produces an ISP/network hostname (or no PTR record), not the person's local device hostname. For troubleshooting, temporarily set PRINTER_REVERSE_DNS=false to see the selected IP on the receipt.
 
-Cloudflare references: https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/ and https://developers.cloudflare.com/fundamentals/reference/http-headers/. For reliable PTR results, the Docker runtime must use a DNS resolver that can resolve your LAN reverse zone. DNS may take a few seconds to time out. Set PRINTER_REVERSE_DNS=false to print just the IP, or PRINTER_PRINT_POSTER=false to disable the footer. The printed hostname is not identity verification. Device type is best-effort based on Client Hints and User-Agent; these headers are spoofable, and some iPads in desktop mode look like Macs.
+Cloudflare references: https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/ and https://developers.cloudflare.com/fundamentals/reference/http-headers/. For reliable PTR results, the Docker runtime must use a DNS resolver that can resolve your LAN reverse zone. DNS may take a few seconds to time out. Set PRINTER_REVERSE_DNS=false to print just the IP, or PRINTER_PRINT_POSTER=false to disable the sender footer. The printed hostname is not identity verification. Device type is best-effort based on Client Hints, User-Agent, and browser-reported multitouch capability. An iPad advertising a Mac-style user agent plus more than one touch point is inferred to be an iPad. Without JavaScript, a desktop-mode iPad may still appear as a Mac. These signals are spoofable and cannot prove device identity.
+
+The time is generated by PHP at the beginning of the printer write, not taken from the posting browser. The preview shows the time when the page was rendered; the printed receipt uses the actual print time. The date/time footer is independently controlled by PRINTER_PRINT_DATETIME. To switch timezone or format, set PRINTER_TIMEZONE and PRINTER_DATETIME_FORMAT (PHP DateTime format syntax). Invalid timezone names fall back to America/New_York.
+
+## Diagnose client IP and device type
+
+In Portainer, configure a temporary unique PRINTER_DIAGNOSTIC_KEY of at least 16 characters (a random hex string works well), then recreate the container. Both included Compose files expose this setting as a stack environment variable. Leave it blank in source control. Access /test.php from the iPad or other device using the same URL and proxy path as the print form. Use a trusted network or HTTPS, and enter the temporary key in the page.
+
+The report shows the server-only device, browser touch count, actual print-device classification, REMOTE_ADDR, Cloudflare and forwarding headers, selected IP, reverse-DNS results, configured trusted proxies, and the calculated footer and date/time. It never opens the printer, and the diagnostic is disabled by default.
+
+If the report shows REMOTE_ADDR=127.0.0.1 and a valid CF-Connecting-IP, first verify that loopback genuinely represents the controlled Cloudflare ingress and that untrusted clients cannot spoof the header through that same peer. **Only then** set PRINTER_TRUSTED_PROXY_IPS to 127.0.0.1 in Portainer and recreate the container. For a different verified proxy peer, use its actual address instead. If Cloudflare's header is missing, investigate the upstream proxy configuration; the application cannot reconstruct a client IP the proxy did not preserve. Until trusted forwarding is configured, it deliberately reports REMOTE_ADDR.
+
+Run the diagnostic again to confirm the selected IP and reverse lookup. Disable PRINTER_DIAGNOSTIC_KEY after testing. Redact sensitive IP addresses/hostnames if sharing reports publicly.
 
 The page discloses sender printing. No message database or image archive exists. The original upload is cleaned up after preview or print, and private PNG bands are deleted in a finally block, including normal error paths. Both Compose deployment methods mount /tmp as temporary RAM-backed storage. A process that is abruptly killed may bypass cleanup; the tmpfs disappears when the container stops. PHP may store the CSRF token and brief print status in its session; no image bytes are retained there.
 
@@ -131,6 +149,6 @@ For other operating-system or PHP configurations, apply the other settings from 
 
 ## Validation
 
-tests/smoke.php creates synthetic PNG and JPEG fixtures and checks resize, threshold and dithering, transparency, JPEG and PNG rotation, size/dimension/type validation, device detection, IP fallback, text sanitization, print modes, text/image combinations and temporary raster cleanup. ESC/POS output goes into an isolated temporary file, not a real printer. Dockerfile runs the checks on both architectures at build time. Physical printer behavior still requires testing.
+tests/smoke.php creates synthetic PNG and JPEG fixtures and checks resize, threshold and dithering, transparency, JPEG and PNG rotation, size/dimension/type validation, device detection (including desktop-mode iPad), IP fallback and trusted loopback, timezone and footer formatting, text sanitization, print modes, text/image combinations and temporary raster cleanup. ESC/POS output goes into an isolated temporary file, not a real printer. Dockerfile runs the checks on both architectures at build time. Physical printer behavior still requires testing.
 
 The original concept was inspired by https://github.com/aschmelyun/ping-receipt. Printer library: https://github.com/mike42/escpos-php.

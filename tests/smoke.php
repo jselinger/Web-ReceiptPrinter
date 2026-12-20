@@ -48,12 +48,31 @@ try {
     $config['trusted_proxy_ips'] = [];
     $config['print_poster'] = true;
     $config['auto_cut'] = true;
+    $config['print_datetime'] = true;
+    $config['timezone'] = 'America/New_York';
+    $config['datetime_format'] = 'm/d/y g:i A';
 
     check(detectDevice(['HTTP_USER_AGENT' => 'Android Linux']) === 'Android', 'Android before Linux');
     check(detectDevice(['HTTP_SEC_CH_UA_PLATFORM' => '"Windows"']) === 'PC', 'Client hints: PC');
     check(detectDevice(['HTTP_USER_AGENT' => 'iPad', 'HTTP_SEC_CH_UA_PLATFORM' => '"iOS"']) === 'iPad', 'Explicit iPad');
     check(detectDevice(['HTTP_USER_AGENT' => 'Macintosh Mac OS X']) === 'Mac', 'Mac detection');
     check(detectDevice([]) === 'Unknown', 'Unknown device');
+    $desktopApple = ['HTTP_USER_AGENT' => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15'];
+    $touch = ['browser_max_touch_points' => '5'];
+    check(detectDevice($desktopApple, $touch) === 'iPad', 'Desktop-mode iPad detection');
+    check(detectDevice($desktopApple, ['browser_max_touch_points' => '0']) === 'Mac', 'Non-touch Mac is unchanged');
+    check(detectDevice($desktopApple) === 'Mac', 'No-JavaScript fallback');
+    check(detectDevice($desktopApple, ['browser_max_touch_points' => ['5']]) === 'Mac', 'Ignore malformed touch count');
+    check(detectDevice($desktopApple, ['browser_max_touch_points' => '999']) === 'Mac', 'Ignore out-of-range touch count');
+    check(detectDevice(['HTTP_USER_AGENT' => 'iPhone Mac OS X'], $touch) === 'iPhone', 'iPhone remains iPhone');
+    check(detectDevice(['HTTP_USER_AGENT' => 'Windows'], $touch) === 'PC', 'Windows touch device remains PC');
+    check(detectDevice(['HTTP_USER_AGENT' => 'Android Linux'], $touch) === 'Android', 'Android touch device remains Android');
+    check(posterLabel($config, $desktopApple + ['REMOTE_ADDR' => '192.0.2.10'], $touch)
+        === '192.0.2.10 - iPad', 'Browser signal reaches printed attribution');
+    check(receiptDateTime($config, new DateTimeImmutable('2026-12-20T22:42:00Z')) === '12/20/26 5:42 PM',
+        'Eastern standard time');
+    check(receiptDateTime($config, new DateTimeImmutable('2026-07-20T22:42:00Z')) === '07/20/26 6:42 PM',
+        'Eastern daylight time');
     check(posterLabel($config, ['REMOTE_ADDR' => '192.0.2.10', 'HTTP_X_FORWARDED_FOR' => '1.1.1.1',
         'HTTP_USER_AGENT' => 'Windows']) === '192.0.2.10 - PC', 'Peer IP fallback; ignores spoofed forwarded header');
     $proxyRequest = ['REMOTE_ADDR' => '172.17.0.1',
@@ -70,6 +89,11 @@ try {
     check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '172.17.0.1']) === '172.17.0.1', 'Missing header falls back to peer');
     check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '2001:0db8:0:0:0:0:0:1',
         'HTTP_CF_CONNECTING_IP' => '2001:db8::2']) === '2001:db8::2', 'Trusted and visitor IPv6 support');
+    $loopbackRequest = ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_CF_CONNECTING_IP' => '198.51.100.23'];
+    check(receiptClientIp($config, $loopbackRequest) === '127.0.0.1', 'Loopback is untrusted by default');
+    $loopbackConfig = $config;
+    $loopbackConfig['trusted_proxy_ips'] = ['127.0.0.1'];
+    check(receiptClientIp($loopbackConfig, $loopbackRequest) === '198.51.100.23', 'Explicitly trusted loopback proxy');
     check(receiptClientIp($trustedConfig, ['REMOTE_ADDR' => '192.0.2.99',
         'HTTP_CF_CONNECTING_IP' => '198.51.100.23']) === '192.0.2.99', 'Unlisted peer cannot override its IP');
     check(cleanReceiptMessage("hello\r\n\x1bworld", $config) === "hello\nworld", 'Remove ESC/POS control bytes');
@@ -174,6 +198,28 @@ try {
         $raw = file_get_contents($rawPath);
         check(is_string($raw) && str_contains($raw, 'test.lan - Android'),
             $index === 0 ? 'Text-only receipt' : 'Image-only receipt');
+        $hasTimestamp = preg_match('/[0-9]{2}\/[0-9]{2}\/[0-9]{2} [0-9]{1,2}:[0-9]{2} [AP]M/',
+            $raw, $timestampMatch, PREG_OFFSET_CAPTURE);
+        check($hasTimestamp === 1 && $timestampMatch[0][1] > strpos($raw, 'test.lan - Android'),
+            'Short timestamp follows sender footer');
+    }
+
+    // Verify that date/time and sender attribution can be switched independently.
+    foreach ([true, false] as $enabled) {
+        $footerConfig = $config;
+        $footerConfig['print_poster'] = false;
+        $footerConfig['print_datetime'] = $enabled;
+        $rawPath = $dir . '/footer-' . (int) $enabled . '.bin';
+        $printer = new Printer(new FilePrintConnector($rawPath));
+        try {
+            writeReceipt($printer, 'Footer test', [], 'should-not-print', $footerConfig);
+        } finally {
+            $printer->close();
+        }
+        $raw = file_get_contents($rawPath);
+        check(!str_contains($raw, 'should-not-print'), 'Sender footer disabled');
+        check((preg_match('/[0-9]{2}\/[0-9]{2}\/[0-9]{2} [0-9]{1,2}:[0-9]{2} [AP]M/', $raw) === 1) === $enabled,
+            $enabled ? 'Date/time independent of sender footer' : 'Date/time disabled');
     }
 
     removeReceiptImageFiles($bandDir);

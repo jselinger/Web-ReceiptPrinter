@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.2 — Device, diagnostics and date/time
+
+- Detect desktop-mode iPads using the Mac-style user agent and browser-reported multitouch capability.
+- Print a short, configurable date/time on its own line below the sender; defaults to Eastern time.
+- Add a password-gated, opt-in /test.php diagnostic for device detection, request headers, selected client IP, reverse DNS and date/time. No printer access.
+- Allow Portainer stack environment settings for trusted proxy IPs and diagnostics. Retain safe IP fallback and no trusted peers by default.
+- Expand smoke tests for device detection, explicitly trusted loopback, timezone conversion and independent footer options.
+- Image processing and default 0.0.0.0 listener are unchanged.
+
 ## 1.1.1 — Cloudflare sender attribution
 
 - Optional exact trusted-proxy allowlist for CF-Connecting-IP.

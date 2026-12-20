@@ -19,6 +19,17 @@ let pending = false;
 let imageValid = false;
 let submitting = false;
 
+function syncDevice() {
+    const raw = navigator.maxTouchPoints;
+    const touches = Number.isInteger(raw) && raw >= 0 && raw <= 32 ? raw : 0;
+    form.elements.browser_max_touch_points.value = String(touches);
+    const previewDevice = document.querySelector('#preview-device');
+    // PHP provides the same classification used on the print request.
+    if (previewDevice && touches > 1) {
+        previewDevice.textContent = previewDevice.dataset.touchDevice;
+    }
+}
+
 function setError(text) {
     errorBox.textContent = text;
     errorBox.hidden = !text;
@@ -133,6 +144,7 @@ form.addEventListener('submit', (event) => {
         event.preventDefault();
         return;
     }
+    syncDevice();
     submitting = true;
     printButton.disabled = true;
     printButton.textContent = 'Sending to printer…';
@@ -148,6 +160,7 @@ window.addEventListener('pageshow', (event) => {
 window.addEventListener('pagehide', () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
 });
+syncDevice();
 if (file.files.length) {
     updatePreview();
 } else {

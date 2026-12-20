@@ -25,7 +25,7 @@ function receiptBool(string $name, bool $default): bool
 }
 
 return [
-    'version'          => '1.1.1',
+    'version'          => '1.1.2',
     'connection'       => strtolower(receiptEnv('PRINTER_CONNECTION', 'usb')),
     'device'           => receiptEnv('PRINTER_DEVICE', '/dev/usb/lp0'),
     'host'             => receiptEnv('PRINTER_HOST', '192.168.1.100'),
@@ -42,6 +42,9 @@ return [
     'image_command'    => receiptEnv('PRINTER_IMAGE_COMMAND', 'graphics'),
     'print_poster'     => receiptBool('PRINTER_PRINT_POSTER', true),
     'reverse_dns'      => receiptBool('PRINTER_REVERSE_DNS', true),
+    'print_datetime'   => receiptBool('PRINTER_PRINT_DATETIME', true),
+    'timezone'         => receiptEnv('PRINTER_TIMEZONE', 'America/New_York'),
+    'datetime_format'  => receiptEnv('PRINTER_DATETIME_FORMAT', 'm/d/y g:i A'),
     // Comma-separated exact IPs of trusted HTTP proxies. Empty = no trust.
     'trusted_proxy_ips' => array_map('trim', explode(',', receiptEnv('PRINTER_TRUSTED_PROXY_IPS', ''))),
 ];

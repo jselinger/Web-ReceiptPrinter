@@ -93,7 +93,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $processed = $path === null ? null : processReceiptImage($path, $mode, $config);
 
-        printReceipt($message, $processed, $config);
+        printReceipt($message, $processed, $config, [
+            'browser_max_touch_points' => $_POST['browser_max_touch_points'] ?? null,
+        ]);
         unset($processed);
         $success = true;
         $status = 'Receipt sent to printer.';
@@ -131,7 +133,7 @@ $target = $config['connection'] === 'usb'
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Web-ReceiptPrinter</title>
     <link rel="stylesheet" href="style.css">
-    <script src="app.js" defer></script>
+    <script src="app.js?v=<?= escape($config['version']) ?>" defer></script>
 </head>
 <body>
 <main>
@@ -157,6 +159,7 @@ $target = $config['connection'] === 'usb'
           data-print-width="<?= (int) $config['image_width'] ?>">
         <input type="hidden" name="csrf_token" value="<?= escape($_SESSION['csrf_token']) ?>">
         <input type="hidden" name="action" value="print">
+        <input type="hidden" name="browser_max_touch_points" id="browser-max-touch-points" value="">
         <div class="layout">
             <section class="fields">
                 <label for="message">Message <span class="optional">(optional)</span></label>
@@ -192,8 +195,16 @@ $target = $config['connection'] === 'usb'
                         <div id="preview-text" class="preview-text" hidden></div>
                         <img id="preview-image" alt="Processed monochrome image" hidden>
                         <p id="empty-preview" class="preview-empty">Add a message or image.</p>
-                        <?php if ($config['print_poster']): ?>
-                            <div class="preview-footer">From: hostname or IP - <?= escape(detectDevice()) ?></div>
+                        <?php if ($config['print_poster'] || $config['print_datetime']): ?>
+                            <div class="preview-footer">
+                                <?php if ($config['print_poster']): ?>
+                                    <div>From: hostname or IP - <span id="preview-device"
+                                        data-touch-device="<?= escape(detectDevice($_SERVER, ['browser_max_touch_points' => '5'])) ?>"><?= escape(detectDevice()) ?></span></div>
+                                <?php endif; ?>
+                                <?php if ($config['print_datetime']): ?>
+                                    <div><?= escape(receiptDateTime($config)) ?></div>
+                                <?php endif; ?>
+                            </div>
                         <?php endif; ?>
                     </div>
                 </div>
