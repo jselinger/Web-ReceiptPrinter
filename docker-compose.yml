@@ -1,0 +1,8 @@
+services:
+  web-receiptprinter:
+    image: jselinger/web-receiptprinter:latest
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    devices:
+      - "/dev/usb/lp0:/dev/usb/lp0"
