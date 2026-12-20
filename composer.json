@@ -1,0 +1,10 @@
+{
+    "name": "local/receipt-stage1",
+    "description": "A minimal local receipt printing form",
+    "type": "project",
+    "require": {
+        "php": "^8.2",
+        "ext-intl": "*",
+        "mike42/escpos-php": "^4.0"
+    }
+}

@@ -1,0 +1,16 @@
+services:
+  receipt:
+    build:
+      context: .
+      args:
+        PRINTER_GID: "${PRINTER_GID:-7}"
+    image: receipt-stage1:1.0.0
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${WEB_PORT:-8080}:80"
+    environment:
+      PRINTER_CONNECTION: "${PRINTER_CONNECTION:-usb}"
+      PRINTER_DEVICE: "${PRINTER_DEVICE:-/dev/usb/lp0}"
+      PRINTER_HOST: "${PRINTER_HOST:-192.168.1.100}"
+      PRINTER_PORT: "${PRINTER_PORT:-9100}"
+      PRINTER_CUT: "${PRINTER_CUT:-true}"

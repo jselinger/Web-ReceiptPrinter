@@ -1,0 +1,4 @@
+services:
+  receipt:
+    devices:
+      - "${HOST_PRINTER_DEVICE:-/dev/usb/lp0}:${PRINTER_DEVICE:-/dev/usb/lp0}"
